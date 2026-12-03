@@ -137,7 +137,7 @@ test('the validated object, not the sandbox file, is frozen; any change before u
   chmodSync(frozen.file, 0o666);
   writeFileSync(frozen.file, JSON.stringify({...config, routes: [{pattern: 'example.test', custom_domain: true, zone_name: 'example.test'}]}));
   await refuses(() => assertFrozen(frozen), 'config.changed');
-  writeFileSync(frozen.file, JSON.stringify(config)); await assertFrozen(frozen); // restoring exactly the validated bytes is fine
+  writeFileSync(frozen.file, JSON.stringify(config)); if (process.platform !== 'win32') chmodSync(frozen.file, 0o444); await assertFrozen(frozen); // restoring exactly the validated bytes AND the read-only mode is fine
   if (process.platform !== 'win32') { chmodSync(frozen.file, 0o666); await refuses(() => assertFrozen(frozen), 'config.writable'); }
   rmSync(frozen.file); await refuses(() => assertFrozen(frozen), 'config.changed');
   await assert.rejects(() => freezeFinalConfig({config, dir: path.join(dir, 'home')}).then(f => freezeFinalConfig({config, dir: f.dir})), () => false).catch(() => {});
