@@ -1,0 +1,6 @@
+{
+  "name": "tap4service-deploy-controller",
+  "private": true,
+  "type": "module",
+  "scripts": {"test": "node --test tests/"}
+}

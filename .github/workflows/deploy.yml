@@ -1,0 +1,125 @@
+name: Controlled staging promotion
+run-name: ${{ inputs.pilot_phase }}${{ inputs.dry_run && ' (dry run)' || '' }}
+# Manual only. No other trigger may be added: see tests/workflow.test.mjs.
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact candidate commit in the private source repository
+        required: true
+      approve_sha:
+        description: Repeat the exact commit to authorize this run
+        required: true
+      candidate_run_id:
+        description: Successful Release checks run ID in the source repository
+        required: true
+      artifact_sha256:
+        description: SHA-256 of the candidate artifact zip, as recorded in the owner approval
+        required: true
+      pilot_phase:
+        description: Explicit first-pilot phase
+        type: choice
+        options: [acceptance, transport, bootstrap, enrollment, operations]
+        default: transport
+      dry_run:
+        description: Verify and compile only. Receives no Cloudflare credential and cannot deploy
+        type: boolean
+        default: true
+permissions: {}
+concurrency:
+  group: controlled-staging
+  cancel-in-progress: false
+jobs:
+  promote:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'hamdysaleh00/Tap4Service-deploy' &&
+      github.ref == 'refs/heads/integration/tap4service-v1' &&
+      github.actor == 'hamdysaleh00' && github.triggering_actor == 'hamdysaleh00' &&
+      inputs.approve_sha == inputs.source_sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: staging
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: controller-repo
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version-file: controller-repo/.node-version
+      # Evidence first, before any private code exists on this runner. Only this step and the
+      # source checkout below receive the read-only source token.
+      - name: Verify evidence and download the candidate artifact
+        run: node controller-repo/controller/preflight.mjs
+        env:
+          SOURCE_READ_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
+          RELEASE_SOURCE: ${{ inputs.source_sha }}
+          DEPLOY_APPROVED_SHA: ${{ inputs.approve_sha }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          ARTIFACT_SHA256: ${{ inputs.artifact_sha256 }}
+          PILOT_PHASE: ${{ inputs.pilot_phase }}
+          DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+        id: preflight
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: hamdysaleh00/Tap4Service
+          ref: ${{ inputs.source_sha }}
+          token: ${{ secrets.SOURCE_READ_TOKEN }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install pinned dependencies without lifecycle scripts
+        working-directory: source
+        run: |
+          npm install --global npm@11.20.0 --silent
+          npm ci --ignore-scripts --no-fund --no-audit --loglevel=error
+          npm audit --audit-level=low > /dev/null || { echo '{"event":"refused","ok":false,"reason":"dependency audit failed"}'; exit 1; }
+      - name: Dry run (no Cloudflare credential)
+        if: ${{ inputs.dry_run }}
+        working-directory: source
+        run: node ../controller-repo/controller/promote.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_SOURCE: ${{ inputs.source_sha }}
+          DEPLOY_APPROVED_SHA: ${{ inputs.approve_sha }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          ARTIFACT_SHA256: ${{ inputs.artifact_sha256 }}
+          PILOT_PHASE: ${{ inputs.pilot_phase }}
+          DRY_RUN: 'true'
+          EVIDENCE_DIR: ${{ steps.preflight.outputs.evidence_dir }}
+          EVIDENCE_SHA256: ${{ steps.preflight.outputs.evidence_sha256 }}
+          CANDIDATE_TREE_SHA256: ${{ steps.preflight.outputs.candidate_tree_sha256 }}
+          RELEASE_TOPOLOGIES_JSON: ${{ secrets.RELEASE_TOPOLOGIES_JSON }}
+          FIRST_DEPLOYMENT_INVENTORY_JSON: ${{ secrets.FIRST_DEPLOYMENT_INVENTORY_JSON }}
+          MIGRATION_REVIEW_JSON: ${{ secrets.MIGRATION_REVIEW_JSON }}
+          FINANCIAL_RELEASE_REVIEW_JSON: ${{ secrets.FINANCIAL_RELEASE_REVIEW_JSON }}
+          STAGING_SINGLE_MAINTAINER_EXCEPTION_JSON: ${{ secrets.STAGING_SINGLE_MAINTAINER_EXCEPTION_JSON }}
+      - name: Deploy (Cloudflare credential, real deployment)
+        if: ${{ !inputs.dry_run }}
+        working-directory: source
+        run: node ../controller-repo/controller/promote.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_SOURCE: ${{ inputs.source_sha }}
+          DEPLOY_APPROVED_SHA: ${{ inputs.approve_sha }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          ARTIFACT_SHA256: ${{ inputs.artifact_sha256 }}
+          PILOT_PHASE: ${{ inputs.pilot_phase }}
+          DRY_RUN: 'false'
+          RELEASE_DEPLOYMENTS_ENABLED: ${{ vars.RELEASE_DEPLOYMENTS_ENABLED }}
+          EVIDENCE_DIR: ${{ steps.preflight.outputs.evidence_dir }}
+          EVIDENCE_SHA256: ${{ steps.preflight.outputs.evidence_sha256 }}
+          CANDIDATE_TREE_SHA256: ${{ steps.preflight.outputs.candidate_tree_sha256 }}
+          RELEASE_TOPOLOGIES_JSON: ${{ secrets.RELEASE_TOPOLOGIES_JSON }}
+          FIRST_DEPLOYMENT_INVENTORY_JSON: ${{ secrets.FIRST_DEPLOYMENT_INVENTORY_JSON }}
+          MIGRATION_REVIEW_JSON: ${{ secrets.MIGRATION_REVIEW_JSON }}
+          FINANCIAL_RELEASE_REVIEW_JSON: ${{ secrets.FINANCIAL_RELEASE_REVIEW_JSON }}
+          STAGING_SINGLE_MAINTAINER_EXCEPTION_JSON: ${{ secrets.STAGING_SINGLE_MAINTAINER_EXCEPTION_JSON }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          STAGING_WORKER_SECRETS_JSON: ${{ secrets.STAGING_WORKER_SECRETS_JSON }}
+          OPS_HEALTH_TOKEN: ${{ secrets.OPS_HEALTH_TOKEN }}
+          SMOKE_FIXTURES_JSON: ${{ secrets.SMOKE_FIXTURES_JSON }}
