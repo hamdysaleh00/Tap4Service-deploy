@@ -11,6 +11,11 @@ export const PINNED_FILES = Object.freeze([
   'scripts/promote-release.mjs', 'scripts/release-artifact.mjs', 'scripts/infrastructure-config.mjs', 'scripts/worker-secret-delivery.mjs',
   'lib/release-policy.mjs', 'lib/release-config.mjs', 'lib/first-deployment-pilot.mjs', 'lib/initial-staging.mjs', 'lib/release-smoke.mjs',
   'config/infrastructure/first-deployment-pilot.policy.json',
+  // Modules the policy chain imports (static import closure of the files above). Application logic that
+  // is only reachable through them (domain-core, dedicated-schema) is not pinned: it changes with every
+  // application commit and is covered by the exact-SHA qualification instead.
+  'lib/infrastructure-manifest.mjs', 'lib/tenant-routing.mjs', 'lib/release-checks.mjs', 'lib/auth-kdf-config.mjs',
+  'scripts/prepare-staging.mjs', 'scripts/source-fingerprint.mjs', 'config/migrations.json', 'config/wrangler.dedicated.example.jsonc',
 ]);
 const normalize = buffer => Buffer.from(buffer.toString('utf8').replace(/\r\n/g, '\n'));
 export async function computePins(sourceDir) {

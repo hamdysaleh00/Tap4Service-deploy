@@ -1,34 +1,32 @@
 // Step 3 of a promotion, run from the checked-out source directory. Staging only.
-// It applies the guards, then the SAME policy chain as the source repository's
-// scripts/promote-release.mjs, using the source's own modules (pinned, unchanged), with
-// three deliberate differences:
-//   1. the CI run and artifact come from verified preflight evidence in the source repository,
-//      while the protected-environment data comes from THIS repository's staging environment;
-//   2. there is no production target, and only the first-pilot account policy is accepted;
-//   3. dry-run mode never receives or uses Cloudflare credentials, and output is allowlisted.
-import {mkdir, readFile, rm, writeFile} from 'node:fs/promises';
+// All source code that evaluates the release records or compiles the release runs in the SANDBOX
+// (see sandbox.mjs): unprivileged user, no network, empty environment, discarded output. This process
+// is controller code only. It guards, fetches the protected-environment facts, runs the sandbox, and
+// validates what comes back. Only a real deployment ever holds a Cloudflare credential, and only the
+// final `wrangler deploy` (outside the sandbox) receives it. The policy chain is the source's own,
+// unchanged and pinned; see policy-child.mjs.
+import {readFile, rm} from 'node:fs/promises';
 import {spawnSync} from 'node:child_process';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
-import {CONTROLLER_REPO, ENVIRONMENT, SOURCE_REPO} from './policy.mjs';
-import {Refusal, sha256} from './evidence.mjs';
+import {CONTROLLER_REPO, ENVIRONMENT} from './policy.mjs';
+import {Refusal, treeDigest} from './evidence.mjs';
+import {assertFrozen, freezeFinalConfig, validateRenderedConfig, wranglerCommand} from './config-guard.mjs';
 import {promoteGuards} from './guards.mjs';
-import {log, wranglerSummary} from './log.mjs';
+import {log, publicReason, wranglerSummary} from './log.mjs';
+import {runPolicyInSandbox} from './run-policy.mjs';
+import {runSandboxed} from './sandbox.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const env = process.env, sourceDir = process.cwd(), target = ENVIRONMENT;
 const need = (ok, code) => { if (!ok) throw new Refusal(code); };
-const bare = path.join(process.env.RUNNER_TEMP || sourceDir, 'controller-run');
+const scratch = path.join(process.env.RUNNER_TEMP || sourceDir, 'controller-sandbox');
+const finalDir = path.join(process.env.RUNNER_TEMP || sourceDir, 'controller-final'); // written and read only by this process; never by the sandbox
 
 async function main() {
   const pins = JSON.parse(await readFile(path.join(here, 'pins.json'), 'utf8'));
-  const {source, phase, dryRun} = await promoteGuards({env, sourceDir, pins});
-  const load = name => import(pathToFileURL(path.join(sourceDir, name)).href);
-  const [{verifyArtifact}, {infrastructureConfig}, {validateReleaseEnvironments}, {releasePolicy}, {releaseSmokePlan}, {releaseAccountPolicy, pilotReleasePhase, initialPilotEvidence}, {stageWorkerSecretFile, secretUploadRequired, secretUploadAllowed}, {INITIAL_STAGING_PHASES, validateInitialFinancialReview}] = await Promise.all([
-    'scripts/release-artifact.mjs', 'scripts/infrastructure-config.mjs', 'lib/release-config.mjs', 'lib/release-policy.mjs', 'lib/release-smoke.mjs',
-    'lib/first-deployment-pilot.mjs', 'scripts/worker-secret-delivery.mjs', 'lib/initial-staging.mjs'].map(load));
-  const root = path.join(env.EVIDENCE_DIR, 'candidate'), evidence = JSON.parse(await readFile(path.join(env.EVIDENCE_DIR, 'evidence.json'), 'utf8'));
-  const manifest = await verifyArtifact(root, source);
+  const {source, phase, dryRun, evidence} = await promoteGuards({env, sourceDir, pins});
+  const root = path.join(env.EVIDENCE_DIR, 'candidate');
   // Protected-environment facts come from this repository, using its own short-lived token.
   async function controllerApi(endpoint) {
     const response = await fetch('https://api.github.com/repos/' + CONTROLLER_REPO + '/' + endpoint, {headers: {Authorization: 'Bearer ' + env.GITHUB_TOKEN, Accept: 'application/vnd.github+json'}, signal: AbortSignal.timeout(10000)});
@@ -36,50 +34,59 @@ async function main() {
     return response.json();
   }
   const environment = await controllerApi('environments/' + target);
-  const inputs = JSON.parse(env.RELEASE_TOPOLOGIES_JSON || '{}'), configs = {};
-  for (const name of ['local', 'staging', 'production']) configs[name] = await infrastructureConfig(inputs[name], {initialPhase: name === target && INITIAL_STAGING_PHASES.includes(phase) ? phase : undefined});
-  for (const name of ['staging', 'production']) for (const flag of ['scheduledBackups', 'retentionEnabled', 'privacyRetentionEnabled', 'subscriptionReminders', 'requireOffsite', 'maintenance']) need(typeof inputs[name][flag] === 'boolean', 'release.flags');
-  validateReleaseEnvironments(configs);
-  const pilotPolicy = JSON.parse(await readFile('config/infrastructure/first-deployment-pilot.policy.json', 'utf8'));
-  const accountPolicy = releaseAccountPolicy({target, inputs, configs, policy: pilotPolicy, inventory: JSON.parse(env.FIRST_DEPLOYMENT_INVENTORY_JSON || 'null')});
-  need(accountPolicy.pilot, 'pilot.required'); // this controller serves only the approved first-staging pilot
-  const commits = validateInitialFinancialReview(JSON.parse(env.FINANCIAL_RELEASE_REVIEW_JSON || 'null'), {source, target});
-  for (const commit of commits) need(spawnSync('git', ['merge-base', '--is-ancestor', commit, source], {stdio: 'ignore'}).status === 0, 'financial.ancestry');
-  const config = configs[target];
-  need(!/^0+$/.test(config.account_id) && !config.d1_databases.some(d => /^00000000-/.test(d.database_id)), 'infra.placeholder');
-  const manifestHash = sha256(await readFile(path.join(root, 'manifest.json'))), topologyHash = sha256(JSON.stringify(inputs)), catalogHash = sha256(await readFile(path.join(root, 'config/migrations.json')));
-  const migration = JSON.parse(env.MIGRATION_REVIEW_JSON || '{}');
-  let stagingException;
-  if (env.STAGING_SINGLE_MAINTAINER_EXCEPTION_JSON) { try { stagingException = JSON.parse(env.STAGING_SINGLE_MAINTAINER_EXCEPTION_JSON); } catch { throw new Refusal('exception.json'); } }
-  const branchPolicies = stagingException ? (await controllerApi('environments/staging/deployment-branch-policies?per_page=100')).branch_policies : undefined;
-  releasePolicy({stagingException, branchPolicies, actor: env.GITHUB_ACTOR, triggeringActor: env.GITHUB_TRIGGERING_ACTOR, target, source, manifest, candidateRun: evidence.run, repository: SOURCE_REPO, environment, ref: env.GITHUB_REF, staging: undefined, manifestHash, topologyHash, migration, catalogHash, masterId: config.d1_databases.find(d => d.binding === 'MASTER_DB').database_id, deployment: config.vars.TAP4SERVICE_DEPLOYMENT});
-  // The release policy reads PILOT_PHASE and the health credential from this object. A dry run has no real
-  // credential, so it gets a placeholder that is used only inside these pure checks.
-  const policyEnv = {...env, PILOT_PHASE: phase, ...(dryRun ? {OPS_HEALTH_TOKEN: 'dry-run-placeholder-not-a-credential-000000'} : {})};
-  const releasePhase = pilotReleasePhase(target, accountPolicy, config, policyEnv, migration);
-  const fixtures = releasePhase === 'acceptance' && !dryRun ? releaseSmokePlan(target, config, env) : [];
-  log({event: 'guards-passed', ok: true, sha: source, phase: releasePhase, dryRun});
-
-  // Render only after every guard passed; deploy the previously verified bytes.
-  config.main = path.join(root, 'dist/server/index.js'); config.assets.directory = path.join(root, 'dist/client'); config.vars.TAP4SERVICE_RELEASE_SHA = source;
-  await rm(bare, {recursive: true, force: true}); await mkdir(bare, {recursive: true});
-  const file = path.join(bare, 'wrangler.local.jsonc');
-  await writeFile(file, JSON.stringify(config, null, 2));
+  const branchPolicies = env.STAGING_SINGLE_MAINTAINER_EXCEPTION_JSON ? (await controllerApi('environments/staging/deployment-branch-policies?per_page=100')).branch_policies : undefined;
+  const input = {
+    source, phase, dryRun, root, run: evidence.run, environment, branchPolicies, ref: env.GITHUB_REF, actor: env.GITHUB_ACTOR, triggeringActor: env.GITHUB_TRIGGERING_ACTOR,
+    records: {topologies: env.RELEASE_TOPOLOGIES_JSON, inventory: env.FIRST_DEPLOYMENT_INVENTORY_JSON, financial: env.FINANCIAL_RELEASE_REVIEW_JSON, migration: env.MIGRATION_REVIEW_JSON,
+      exception: env.STAGING_SINGLE_MAINTAINER_EXCEPTION_JSON, opsHealthToken: dryRun ? undefined : env.OPS_HEALTH_TOKEN, smokeFixtures: dryRun ? undefined : env.SMOKE_FIXTURES_JSON},
+  };
+  const result = await runPolicyInSandbox({input, scratch, sourceDir, evidenceDir: env.EVIDENCE_DIR});
+  log({event: 'guards-passed', ok: true, sha: source, phase: result.releasePhase, dryRun});
+  // The sandbox produced a configuration; this process now decides whether it may be used. It is validated against the pinned pilot policy and
+  // the separately generated account inventory (four exact staging hosts, exact resources, per-phase bindings and migrations), then FROZEN:
+  // the validated object is written to a new read-only file in a directory only this process controls, and Wrangler is given that file only.
+  let config;
+  try { config = JSON.parse(await readFile(path.join(scratch, 'wrangler.local.jsonc'), 'utf8')); } catch { throw new Refusal('config.unreadable'); }
+  let inventory;
+  try { inventory = JSON.parse(env.FIRST_DEPLOYMENT_INVENTORY_JSON || 'null'); } catch { throw new Refusal('config.inventory'); }
+  const policy = JSON.parse(await readFile(path.join(sourceDir, 'config/infrastructure/first-deployment-pilot.policy.json'), 'utf8')); // pinned file
+  validateRenderedConfig(config, {policy, phase: result.releasePhase, root, source, inventory});
+  const frozen = await freezeFinalConfig({config, dir: finalDir});
+  log({event: 'config-validated', ok: true, sha: source, phase: result.releasePhase});
+  const candidateDir = path.join(env.EVIDENCE_DIR, 'candidate');
+  // Immediately before use: the configuration file and the verified artifact must be exactly what was validated.
+  const unchanged = async () => { await assertFrozen(frozen); need(await treeDigest(candidateDir) === env.CANDIDATE_TREE_SHA256, 'candidate.changed'); };
   const wrangler = path.join(sourceDir, 'node_modules/wrangler/bin/wrangler.js');
-  const baseEnv = {PATH: env.PATH, HOME: bare, CI: '1', WRANGLER_SEND_METRICS: 'false'};
-  const run = (args, extraEnv) => { const r = spawnSync(process.execPath, [wrangler, ...args], {env: {...baseEnv, ...extraEnv}, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024}); for (const line of wranglerSummary(r.stdout + '\n' + r.stderr)) log({event: 'wrangler', reason: line}); return r.status; };
+
   if (dryRun) {
-    // No Cloudflare token, no secret bundle, no network by design: compile and check only.
-    need(run(['deploy', '--dry-run', '--outdir', path.join(bare, 'out'), '--config', file], {}) === 0, 'dryrun.failed');
-    log({event: 'dry-run-complete', ok: true, sha: source, phase: releasePhase, dryRun: true});
+    // Compile and check inside the same sandbox: no credential, no network, discarded output.
+    await unchanged();
+    const command = wranglerCommand({wrangler, frozen, dryRunOutDir: path.join(scratch, 'out')});
+    const status = runSandboxed({script: command.args[0], args: command.args.slice(1), scratch, cwd: command.cwd});
+    need(status === 0, 'dryrun.failed');
+    log({event: 'dry-run-complete', ok: true, sha: source, phase: result.releasePhase, dryRun: true});
     return;
   }
-  need(!(accountPolicy.pilot && secretUploadRequired(releasePhase)) || !!env.STAGING_WORKER_SECRETS_JSON, 'secrets.required');
-  let stagedSecrets;
+
+  // Real deployment. Pinned secret-file plumbing runs here, after every guard passed.
+  const load = name => import(pathToFileURL(path.join(sourceDir, name)).href);
+  const {stageWorkerSecretFile, secretUploadRequired, secretUploadAllowed} = await load('scripts/worker-secret-delivery.mjs');
+  const releasePhase = result.releasePhase;
+  need(!secretUploadRequired(releasePhase) || !!env.STAGING_WORKER_SECRETS_JSON, 'secrets.required');
+  let staged;
   try {
-    if (secretUploadAllowed(releasePhase) && env.STAGING_WORKER_SECRETS_JSON) stagedSecrets = await stageWorkerSecretFile(env.STAGING_WORKER_SECRETS_JSON, {target, pilot: accountPolicy.pilot, phase: releasePhase, keyId: config.vars.BACKUP_ACTIVE_KEY_ID});
-    need(run(['deploy', '--config', file, ...(stagedSecrets ? ['--secrets-file', stagedSecrets.file] : [])], {CLOUDFLARE_API_TOKEN: env.CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID: config.account_id}) === 0, 'deploy.failed');
-  } finally { if (stagedSecrets) await stagedSecrets.cleanup(); delete env.STAGING_WORKER_SECRETS_JSON; }
+    if (secretUploadAllowed(releasePhase) && env.STAGING_WORKER_SECRETS_JSON) staged = await stageWorkerSecretFile(env.STAGING_WORKER_SECRETS_JSON, {target, pilot: true, phase: releasePhase, keyId: config.vars.BACKUP_ACTIVE_KEY_ID});
+    await unchanged();
+    const command = wranglerCommand({wrangler, frozen, secretsFile: staged?.file});
+    const run = spawnSync(process.execPath, command.args, {cwd: command.cwd, env: {PATH: env.PATH, HOME: command.home, CI: '1', WRANGLER_SEND_METRICS: 'false', CLOUDFLARE_API_TOKEN: env.CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID: config.account_id}, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024});
+    for (const line of wranglerSummary(run.stdout + '\n' + run.stderr)) log({event: 'wrangler', reason: line});
+    need(run.status === 0, 'deploy.failed');
+  } finally {
+    // Once `wrangler deploy` has returned, this process needs neither the Cloudflare token nor the secret bundle again.
+    if (staged) await staged.cleanup();
+    delete env.STAGING_WORKER_SECRETS_JSON; delete env.CLOUDFLARE_API_TOKEN;
+  }
+
   const origin = 'https://' + config.vars.TAP4SERVICE_ADMIN_HOST;
   const probe = async (url, options = {}, expectedStatus = 200) => {
     const response = await fetch(url, {redirect: 'error', signal: AbortSignal.timeout(15000), ...options});
@@ -92,12 +99,12 @@ async function main() {
     await probe(origin + '/readyz', {}, ['enrollment', 'operations'].includes(releasePhase) ? 200 : 503);
     if (['transport', 'bootstrap'].includes(releasePhase)) await probe(origin + '/api/auth/login', {method: 'POST', headers: {Origin: origin, 'Content-Type': 'application/json'}, body: '{}'}, 503);
     if (releasePhase === 'operations') need(await heartbeat(44), 'probe.heartbeat');
-    initialPilotEvidence({phase: releasePhase, source, manifestHash, topologyHash});
     log({event: 'phase-verified', ok: true, sha: source, phase: releasePhase, reason: 'hosted acceptance NOT RUN; not production eligible'});
     return;
   }
   await probe(origin + '/readyz');
   need(await heartbeat(24), 'probe.heartbeat');
+  const fixtures = result.hasFixtures ? JSON.parse(await readFile(path.join(scratch, 'fixtures.json'), 'utf8')) : [];
   for (const fixture of fixtures) {
     const login = await probe(fixture.origin + '/api/auth/login', {method: 'POST', headers: {Origin: fixture.origin, 'Content-Type': 'application/json'}, body: JSON.stringify({email: fixture.email, password: fixture.password})});
     const cookie = login.headers.get('set-cookie')?.split(';')[0]; need(!!cookie, 'acceptance.login');
@@ -110,9 +117,9 @@ async function main() {
 
 try { await main(); }
 catch (error) {
-  const reason = error instanceof Refusal ? error.code : error instanceof SyntaxError ? 'input.invalid_json' : error?.message;
-  log({event: 'refused', ok: false, reason});
+  log({event: 'refused', ok: false, reason: error instanceof Refusal ? error.code : publicReason(error)});
   process.exitCode = 1;
 } finally {
-  await rm(bare, {recursive: true, force: true}).catch(() => {});
+  await rm(scratch, {recursive: true, force: true}).catch(() => {});
+  await rm(finalDir, {recursive: true, force: true}).catch(() => {});
 }

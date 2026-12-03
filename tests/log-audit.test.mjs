@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {logLine, sanitize, wranglerSummary} from '../controller/log.mjs';
+import {logLine, publicReason, sanitize, wranglerSummary} from '../controller/log.mjs';
 import {evaluateSettings} from '../controller/audit-settings.mjs';
 import {CONTROLLER_REPO, OWNER, OWNER_ID, SOURCE_BRANCH} from '../controller/policy.mjs';
 import {SHA} from './helpers.mjs';
@@ -76,4 +76,14 @@ test('settings audit: each weakened control, and each unreadable control, fails'
     assert(failing(snapshot).length > 0, 'unreadable ' + name);
   }
   assert(failing({}).length > 15);
+});
+
+test('policy messages are shown only for known value-free phrases; anything else becomes a fixed code', () => {
+  assert.equal(publicReason(new Error('Financial deployment hold: exact-source owner clearance and final fix evidence required.')), 'Financial deployment hold');
+  assert.equal(publicReason(new Error('Release checksum mismatch: dist/server/chunks/secret-name-1234.js')), 'Release checksum mismatch');
+  assert.equal(publicReason(new SyntaxError('Unexpected token } in JSON at position 5 near {"accountId":"x"}')), 'input.invalid_json');
+  const unknown = publicReason(new TypeError("Cannot read properties of undefined (reading 'accountId' of 0123456789abcdef0123456789abcdef)"));
+  assert.equal(unknown, 'policy.error.TypeError');
+  assert(!unknown.includes('accountId'));
+  assert.equal(publicReason(undefined), 'policy.error.Error');
 });

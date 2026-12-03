@@ -1,16 +1,24 @@
 {
-  "reference": "f010fb1bd19e1f6dcc237569255b73d24fa3f428",
-  "note": "Release tooling of the reviewed candidate. A different candidate needs reviewed new pins.",
+  "reference": "22471b23dca041fd3cf5991c789f767804eaf027",
+  "note": "Release tooling and its static import closure at the reviewed candidate. A different candidate needs reviewed new pins.",
   "files": {
     "scripts/promote-release.mjs": "29b00cb834e9fc26af7eb585ba218154a2df6040c8a7f5c718080e86fb4e2012",
     "scripts/release-artifact.mjs": "434abddaad52d34e0cd3ef05c53ad75801c9b4854348e77a353501c5551a947f",
     "scripts/infrastructure-config.mjs": "5e23be6b2f7ef7de4353eb33584b1e71216b715811e64ada48b73bb8d8372a92",
     "scripts/worker-secret-delivery.mjs": "56346e3098223d5e75f449eab7a6f9067fb154008400b44f14ca980cd2a55cec",
     "lib/release-policy.mjs": "e0a5f34541b1a18010fa5f9e1eb7e1269f43cd27a2fc9a38d965eead3355f437",
-    "lib/release-config.mjs": "4800743222d25f937b6fe5607083eb4462f0d4fab9e80c46db470e20f5ee527a",
+    "lib/release-config.mjs": "a6237b74b8a57a6ebb45d5fe39c279ab6522af8c5ae1ced2362f34ef8bd14bee",
     "lib/first-deployment-pilot.mjs": "7736b730906beaad65f45f877c611a678434e0d25507b0739de3614ad5ff8719",
     "lib/initial-staging.mjs": "0f58758879b8bec2d512047444ad3bb090225d4de9f6c27b187b1768f9f88c46",
     "lib/release-smoke.mjs": "1d5285ed793221ee1db487e94ab4e22b19df7290387e2458fe6b3654d0ac31e7",
-    "config/infrastructure/first-deployment-pilot.policy.json": "4441b2dcf7397853c39bfe6cc9fcdb5145666f9518436979aa9361d95fb60a79"
+    "config/infrastructure/first-deployment-pilot.policy.json": "4441b2dcf7397853c39bfe6cc9fcdb5145666f9518436979aa9361d95fb60a79",
+    "lib/infrastructure-manifest.mjs": "53a7f21c2c3bc32c1cdfe1e67a3fddad4f9c552b378f8c97c2f1c3fe518890ce",
+    "lib/tenant-routing.mjs": "af262c74212a36883d55425a2e4562ffbc864a24eaeab8ce982969ee2a913abe",
+    "lib/release-checks.mjs": "66f62e174bac812ea7fe7fc42b8c5bf0d650baf37d16b78ff166952d1e32a6fc",
+    "lib/auth-kdf-config.mjs": "8126544508326c6e65b95b51915d824d8d141bf740479934bfd1df8ca26639f8",
+    "scripts/prepare-staging.mjs": "b3136cc5a451605858b65385c6537dbf30361fd84501248ab5916a873090c62e",
+    "scripts/source-fingerprint.mjs": "0c1c31f244a796a1c46941b038d0fa0fbd50e9f942d61b9a38da947790cd5eb2",
+    "config/migrations.json": "162493f184005eab5f6a0eb32333aad297a02294ceb28aee6b4ce8ad6dd98c0d",
+    "config/wrangler.dedicated.example.jsonc": "297c7ca7b96649bb787c01ee0ecbe3fdc16e23d1d118ab3d5e6a6e1283d45c01"
   }
 }
