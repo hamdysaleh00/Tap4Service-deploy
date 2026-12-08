@@ -1,14 +1,14 @@
 {
-  "reference": "22471b23dca041fd3cf5991c789f767804eaf027",
+  "reference": "21ef3057a9e0f507aa76902d0f76cf01d2de342d",
   "note": "Release tooling and its static import closure at the reviewed candidate. A different candidate needs reviewed new pins.",
   "files": {
     "scripts/promote-release.mjs": "29b00cb834e9fc26af7eb585ba218154a2df6040c8a7f5c718080e86fb4e2012",
     "scripts/release-artifact.mjs": "434abddaad52d34e0cd3ef05c53ad75801c9b4854348e77a353501c5551a947f",
-    "scripts/infrastructure-config.mjs": "5e23be6b2f7ef7de4353eb33584b1e71216b715811e64ada48b73bb8d8372a92",
+    "scripts/infrastructure-config.mjs": "b87614e4b723b182357b726eb39f673b712553ac69b9af08d7aa8be8f25aaf31",
     "scripts/worker-secret-delivery.mjs": "56346e3098223d5e75f449eab7a6f9067fb154008400b44f14ca980cd2a55cec",
     "lib/release-policy.mjs": "e0a5f34541b1a18010fa5f9e1eb7e1269f43cd27a2fc9a38d965eead3355f437",
     "lib/release-config.mjs": "a6237b74b8a57a6ebb45d5fe39c279ab6522af8c5ae1ced2362f34ef8bd14bee",
-    "lib/first-deployment-pilot.mjs": "7736b730906beaad65f45f877c611a678434e0d25507b0739de3614ad5ff8719",
+    "lib/first-deployment-pilot.mjs": "72bb862b5a94915e239f0e65375d1dadd94ce25947d53cf35ff4e8a56a7ff82f",
     "lib/initial-staging.mjs": "0f58758879b8bec2d512047444ad3bb090225d4de9f6c27b187b1768f9f88c46",
     "lib/release-smoke.mjs": "1d5285ed793221ee1db487e94ab4e22b19df7290387e2458fe6b3654d0ac31e7",
     "config/infrastructure/first-deployment-pilot.policy.json": "4441b2dcf7397853c39bfe6cc9fcdb5145666f9518436979aa9361d95fb60a79",
